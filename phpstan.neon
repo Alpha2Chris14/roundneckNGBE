@@ -1,0 +1,10 @@
+includes:
+    - vendor/larastan/larastan/extension.neon
+    # or, for nunomaduro/larastan v2: vendor/nunomaduro/larastan/extension.neon
+
+parameters:
+    paths:
+        - app
+    level: 5
+    checkMissingIterableValueType: false
+    ignoreErrors: []
