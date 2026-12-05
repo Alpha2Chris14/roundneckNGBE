@@ -3,13 +3,14 @@
 namespace Tests\Feature;
 
 use App\Models\Role;
+use App\Services\Access\PermissionService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\Concerns\BuildsShop;
 use Tests\TestCase;
 
 class PermissionTest extends TestCase
 {
-    use RefreshDatabase, BuildsShop;
+    use BuildsShop, RefreshDatabase;
 
     protected function setUp(): void
     {
@@ -50,7 +51,7 @@ class PermissionTest extends TestCase
 
         $packer = $this->staff([], 'packer@example.com');
         $packer->roles()->sync([$role['id']]);
-        app(\App\Services\Access\PermissionService::class)->flush();
+        app(PermissionService::class)->flush();
 
         $this->actingAsUser($packer);
         $this->getJson('/api/v1/admin/orders')->assertOk();
@@ -65,7 +66,7 @@ class PermissionTest extends TestCase
         $this->actingAsUser($u)->getJson('/api/v1/admin/orders')->assertOk();
         $role = $u->roles()->first();
         $role->permissions()->detach();
-        app(\App\Services\Access\PermissionService::class)->flush();
+        app(PermissionService::class)->flush();
         $this->getJson('/api/v1/admin/orders')->assertStatus(403);
     }
 
@@ -78,6 +79,8 @@ class PermissionTest extends TestCase
         $this->deleteJson("/api/v1/admin/roles/{$ownerRole->id}")->assertStatus(403);
 
         $other = $this->staff([], 'o2@example.com');
+        $owner->roles()->sync([Role::where('slug', 'owner')->value('id')]);
+        app(PermissionService::class)->flush();
         $this->putJson("/api/v1/admin/staff/{$owner->id}", ['role_ids' => [$other->roles()->first()->id]])->assertStatus(422);
     }
 

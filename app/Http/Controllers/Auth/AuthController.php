@@ -8,6 +8,7 @@ use App\Models\Order;
 use App\Models\StaffInvitation;
 use App\Models\User;
 use App\Services\Access\PermissionService;
+use App\Support\Permissions;
 use App\Support\Totp;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Auth\Events\Verified;
@@ -56,9 +57,11 @@ class AuthController extends Controller
         }
         if (! $user || ! Hash::check($data['password'], $user->password)) {
             if ($user) {
-                $user->increment('failed_logins');
-                if ($user->failed_logins >= self::MAX_FAILED) {
-                    $user->update(['locked_until' => now()->addMinutes(15), 'failed_logins' => 0]);
+                $failedLogins = (int) $user->failed_logins + 1;
+                if ($failedLogins >= self::MAX_FAILED) {
+                    $user->forceFill(['locked_until' => now()->addMinutes(15), 'failed_logins' => 0])->save();
+                } else {
+                    $user->forceFill(['failed_logins' => $failedLogins])->save();
                 }
             }
             throw ValidationException::withMessages(['email' => ['These credentials do not match our records.']]);   // same message either way: no user enumeration
@@ -79,6 +82,7 @@ class AuthController extends Controller
         if ($user->isStaff()) {
             AuditLog::record('auth.staff_login', $user, [], $user->id);
         }
+
         return response()->json(['user' => $this->present($user), 'token' => $this->token($user, $data['device_name'] ?? 'web')]);
     }
 
@@ -130,6 +134,7 @@ class AuthController extends Controller
             $user->markEmailAsVerified();
             event(new Verified($user));
         }
+
         return redirect(rtrim(config('shop.frontend_url'), '/').'/email-verified');
     }
 
@@ -138,6 +143,7 @@ class AuthController extends Controller
         if (! $request->user()->hasVerifiedEmail()) {
             $request->user()->sendEmailVerificationNotification();
         }
+
         return response()->json(['message' => 'Verification email sent.']);
     }
 
@@ -145,6 +151,7 @@ class AuthController extends Controller
     {
         $request->validate(['email' => ['required', 'email']]);
         PasswordBroker::sendResetLink(['email' => strtolower($request->email)]);
+
         // Always the same answer: never reveal whether the email exists.
         return response()->json(['message' => 'If that email is registered, a reset link has been sent.']);
     }
@@ -164,12 +171,14 @@ class AuthController extends Controller
         if ($status !== PasswordBroker::PASSWORD_RESET) {
             throw ValidationException::withMessages(['email' => ['This reset link is invalid or has expired.']]);
         }
+
         return response()->json(['message' => 'Password updated. Please sign in.']);
     }
 
     public function logout(Request $request): JsonResponse
     {
         $request->user()->currentAccessToken()->delete();
+
         return response()->json(['message' => 'Signed out.']);
     }
 
@@ -194,6 +203,7 @@ class AuthController extends Controller
             $user->sendEmailVerificationNotification();
         }
         $user->update(collect($data)->only(['name', 'phone', 'locale', 'marketing_opt_in'])->all());
+
         return response()->json(['user' => $this->present($user->fresh())]);
     }
 
@@ -206,12 +216,14 @@ class AuthController extends Controller
         }
         $user->forceFill(['password' => $request->password, 'must_change_password' => false])->save();
         $user->tokens()->where('id', '!=', $user->currentAccessToken()->id)->delete();
+
         return response()->json(['message' => 'Password changed. Other devices were signed out.']);
     }
 
     public function sessions(Request $request): JsonResponse
     {
         $current = $request->user()->currentAccessToken()->id;
+
         return response()->json(['data' => $request->user()->tokens()->latest('id')->get()->map(fn ($t) => [
             'id' => $t->id, 'name' => $t->name, 'last_used_at' => $t->last_used_at, 'created_at' => $t->created_at, 'current' => $t->id === $current,
         ])]);
@@ -220,6 +232,7 @@ class AuthController extends Controller
     public function revokeSession(Request $request, int $id): JsonResponse
     {
         $request->user()->tokens()->where('id', $id)->delete();
+
         return response()->json(['message' => 'Session revoked.']);
     }
 
@@ -241,6 +254,7 @@ class AuthController extends Controller
             ])->save();
             $user->delete();
         });
+
         return response()->json(['message' => 'Your account was deleted.']);
     }
 
@@ -251,6 +265,7 @@ class AuthController extends Controller
         $user = $request->user();
         $secret = Totp::generateSecret();
         $user->forceFill(['two_factor_secret' => $secret, 'two_factor_confirmed_at' => null])->save();
+
         return response()->json(['secret' => $secret, 'otpauth_uri' => Totp::uri($secret, $user->email, config('shop.name'))]);
     }
 
@@ -261,6 +276,7 @@ class AuthController extends Controller
         abort_unless($user->two_factor_secret && Totp::verify($user->two_factor_secret, $request->code), 422, 'Invalid code.');
         $user->forceFill(['two_factor_confirmed_at' => now()])->save();
         AuditLog::record('auth.2fa_enabled', $user);
+
         return response()->json(['message' => 'Two-factor authentication enabled.']);
     }
 
@@ -272,6 +288,7 @@ class AuthController extends Controller
         abort_unless($user->two_factor_secret && Totp::verify($user->two_factor_secret, $request->code), 422, 'Invalid code.');
         $user->forceFill(['two_factor_secret' => null, 'two_factor_confirmed_at' => null])->save();
         AuditLog::record('auth.2fa_disabled', $user);
+
         return response()->json(['message' => 'Two-factor authentication disabled.']);
     }
 
@@ -291,9 +308,11 @@ class AuthController extends Controller
             $user->roles()->sync($invite->role_ids);
             $invite->update(['accepted_at' => now()]);
             $perms->flush();
+
             return $user;
         });
         AuditLog::record('staff.invitation_accepted', $user, ['roles' => $invite->role_ids], $user->id);
+
         return response()->json(['user' => $this->present($user), 'token' => $this->token($user, 'web')], 201);
     }
 
@@ -302,6 +321,7 @@ class AuthController extends Controller
     private function token(User $user, string $device): string
     {
         $expires = $user->isStaff() ? now()->addHours(12) : now()->addDays(30);
+
         return $user->createToken($device, ['*'], $expires)->plainTextToken;
     }
 
@@ -315,11 +335,12 @@ class AuthController extends Controller
         if ($user->isStaff()) {
             $perms = app(PermissionService::class)->forUser($user);
             $out += [
-                'permissions' => in_array('*', $perms, true) ? \App\Support\Permissions::all() : $perms,
+                'permissions' => in_array('*', $perms, true) ? Permissions::all() : $perms,
                 'two_factor_enabled' => $user->hasTwoFactor(), 'must_change_password' => $user->must_change_password,
                 'roles' => $user->roles()->pluck('name'),
             ];
         }
+
         return $out;
     }
 }

@@ -2,21 +2,26 @@
 
 namespace Tests\Feature;
 
+use App\Models\Order;
 use App\Models\User;
+use App\Support\Totp;
+use Illuminate\Auth\Events\Verified;
+use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
-use Illuminate\Auth\Notifications\VerifyEmail;
 use Tests\Concerns\BuildsShop;
 use Tests\TestCase;
 
 class AuthTest extends TestCase
 {
-    use RefreshDatabase, BuildsShop;
+    use BuildsShop, RefreshDatabase;
 
     protected function setUp(): void
     {
         parent::setUp();
+        config(['shop.google.client_id' => 'test-client-id']);
         $this->seedShop();
     }
 
@@ -42,7 +47,7 @@ class AuthTest extends TestCase
 
     public function test_wrong_password_gives_generic_error_and_locks_after_five_tries(): void
     {
-        $this->withoutMiddleware(\Illuminate\Routing\Middleware\ThrottleRequests::class);
+        $this->withoutMiddleware(ThrottleRequests::class);
         $this->customer('lock@example.com');
         for ($i = 0; $i < 5; $i++) {
             $this->postJson('/api/v1/auth/login', ['email' => 'lock@example.com', 'password' => 'nope'.$i])->assertStatus(422);
@@ -62,17 +67,20 @@ class AuthTest extends TestCase
 
     public function test_google_sign_in_creates_verified_customer_and_rejects_wrong_audience(): void
     {
-        Http::fake(['oauth2.googleapis.com/*' => Http::response([
-            'aud' => 'test-client-id', 'iss' => 'https://accounts.google.com', 'sub' => 'g-123', 'email' => 'guser@example.com', 'email_verified' => 'true', 'name' => 'G User',
-        ])]);
+        Http::fake(function ($request) {
+            $token = $request->data()['id_token'] ?? null;
+
+            return Http::response($token === 'bad'
+                ? ['aud' => 'someone-elses-client', 'iss' => 'accounts.google.com', 'sub' => 'x', 'email' => 'bad@example.com', 'email_verified' => 'true']
+                : ['aud' => 'test-client-id', 'iss' => 'https://accounts.google.com', 'sub' => 'g-123', 'email' => 'guser@example.com', 'email_verified' => 'true', 'name' => 'G User']);
+        });
         $res = $this->postJson('/api/v1/auth/google', ['id_token' => 'abc'])->assertOk();
         $u = User::where('email', 'guser@example.com')->first();
         $this->assertNotNull($u->email_verified_at);
         $this->assertSame('customer', $u->type);
         $this->assertNotEmpty($res->json('token'));
 
-        Http::fake(['oauth2.googleapis.com/*' => Http::response(['aud' => 'someone-elses-client', 'iss' => 'accounts.google.com', 'sub' => 'x', 'email' => 'bad@example.com', 'email_verified' => 'true'])]);
-        $this->postJson('/api/v1/auth/google', ['id_token' => 'abc'])->assertStatus(422);
+        $this->postJson('/api/v1/auth/google', ['id_token' => 'bad'])->assertStatus(422);
     }
 
     public function test_staff_cannot_use_google_sign_in(): void
@@ -87,7 +95,7 @@ class AuthTest extends TestCase
         $owner = $this->owner();
         $this->actingAsUser($owner);
         $secret = $this->postJson('/api/v1/auth/2fa/enable')->assertOk()->json('secret');
-        $code = \App\Support\Totp::code($secret, intdiv(time(), 30));
+        $code = Totp::code($secret, intdiv(time(), 30));
         $this->postJson('/api/v1/auth/2fa/confirm', ['code' => $code])->assertOk();
 
         $this->app['auth']->forgetGuards();
@@ -106,11 +114,11 @@ class AuthTest extends TestCase
 
         $res = $this->postJson("/api/v1/orders/$number/create-account", ['token' => $order['order_token'], 'password' => 'Secret-password-1', 'password_confirmation' => 'Secret-password-1'])->assertCreated();
         $user = User::where('email', 'buyer@example.com')->first();
-        $this->assertNull(\App\Models\Order::where('number', $number)->value('user_id'));   // not attached until verified
+        $this->assertNull(Order::where('number', $number)->value('user_id'));   // not attached until verified
 
         $user->markEmailAsVerified();
-        event(new \Illuminate\Auth\Events\Verified($user));
-        $this->assertSame($user->id, \App\Models\Order::where('number', $number)->value('user_id'));
+        event(new Verified($user));
+        $this->assertSame($user->id, Order::where('number', $number)->value('user_id'));
     }
 
     public function test_login_endpoint_is_rate_limited(): void

@@ -2,11 +2,15 @@
 
 namespace Tests\Feature;
 
+use App\Models\BankAccount;
 use App\Models\InventoryLevel;
 use App\Models\Order;
+use App\Models\OrderEvent;
 use App\Models\Payment;
+use App\Models\PaymentProof;
 use App\Models\WebhookEvent;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Tests\Concerns\BuildsShop;
@@ -14,13 +18,14 @@ use Tests\TestCase;
 
 class PaymentTest extends TestCase
 {
-    use RefreshDatabase, BuildsShop;
+    use BuildsShop, RefreshDatabase;
 
     private int $verifyAmount = 350000;
 
     protected function setUp(): void
     {
         parent::setUp();
+        config(['shop.paystack.secret' => 'sk_test_secret']);
         $this->seedShop();
         $this->bankAccount();
         Http::fake(function ($request) {
@@ -29,11 +34,13 @@ class PaymentTest extends TestCase
             }
             if (str_contains($request->url(), '/transaction/verify/')) {
                 $ref = basename(parse_url($request->url(), PHP_URL_PATH));
+
                 return Http::response(['status' => true, 'data' => ['status' => 'success', 'amount' => $this->verifyAmount, 'currency' => 'NGN', 'reference' => $ref]]);
             }
             if (str_contains($request->url(), '/refund')) {
                 return Http::response(['status' => true, 'data' => ['id' => 777]]);
             }
+
             return Http::response([], 404);
         });
     }
@@ -42,6 +49,7 @@ class PaymentTest extends TestCase
     {
         $v = $this->product(['base_price' => 100000], 10);
         $res = $this->checkout($this->guestCart($v, $qty), 'paystack')->assertCreated();
+
         return [$v, $res->json('data')];
     }
 
@@ -49,6 +57,7 @@ class PaymentTest extends TestCase
     {
         $raw = json_encode(['event' => $event, 'data' => ['id' => $id, 'reference' => $reference, 'amount' => 350000, 'currency' => 'NGN', 'status' => 'success']]);
         $sig = $secret ? hash_hmac('sha512', $raw, $secret) : '';
+
         return $this->call('POST', '/api/v1/webhooks/paystack', [], [], [], ['HTTP_X_PAYSTACK_SIGNATURE' => $sig, 'CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => 'application/json'], $raw);
     }
 
@@ -95,7 +104,7 @@ class PaymentTest extends TestCase
         $this->assertSame(1, WebhookEvent::count());
         $this->assertSame(8, InventoryLevel::where('product_variant_id', $v->id)->value('on_hand'));   // decremented once
         $this->assertSame(350000, Order::first()->amount_paid);
-        $this->assertSame(1, \App\Models\OrderEvent::where('type', 'payment')->count());
+        $this->assertSame(1, OrderEvent::where('type', 'payment')->count());
     }
 
     public function test_amount_mismatch_is_not_marked_paid(): void
@@ -127,6 +136,7 @@ class PaymentTest extends TestCase
     {
         $v = $this->product(['base_price' => 100000], 10);
         $data = $this->checkout($this->guestCart($v, $qty))->assertCreated()->json('data');
+
         return [$v, $data];
     }
 
@@ -136,7 +146,7 @@ class PaymentTest extends TestCase
         [$v, $data] = $this->transferOrder();
         $number = $data['order']['number'];
 
-        $this->post("/api/v1/orders/$number/payment-proof", ['token' => $data['order_token'], 'proof' => \Illuminate\Http\UploadedFile::fake()->image('p.jpg'), 'sender_name' => 'Jane', 'amount' => '3500.00'], ['Accept' => 'application/json'])->assertCreated();
+        $this->post("/api/v1/orders/$number/payment-proof", ['token' => $data['order_token'], 'proof' => UploadedFile::fake()->image('p.jpg'), 'sender_name' => 'Jane', 'amount' => '3500.00'], ['Accept' => 'application/json'])->assertCreated();
         $this->assertSame('pending', Order::first()->status);
 
         $payment = Payment::first();
@@ -168,7 +178,7 @@ class PaymentTest extends TestCase
         $this->assertSame('rejected', $payment->fresh()->status);
 
         $this->app['auth']->forgetGuards();
-        $this->post("/api/v1/orders/{$data['order']['number']}/payment-proof", ['token' => $data['order_token'], 'proof' => \Illuminate\Http\UploadedFile::fake()->image('p2.jpg')], ['Accept' => 'application/json'])->assertCreated();
+        $this->post("/api/v1/orders/{$data['order']['number']}/payment-proof", ['token' => $data['order_token'], 'proof' => UploadedFile::fake()->image('p2.jpg')], ['Accept' => 'application/json'])->assertCreated();
         $this->assertSame('pending_verification', $payment->fresh()->status);
     }
 
@@ -189,8 +199,8 @@ class PaymentTest extends TestCase
     {
         Storage::fake('local');
         [, $data] = $this->transferOrder();
-        $this->post("/api/v1/orders/{$data['order']['number']}/payment-proof", ['token' => $data['order_token'], 'proof' => \Illuminate\Http\UploadedFile::fake()->image('p.jpg')], ['Accept' => 'application/json'])->assertCreated();
-        $proof = \App\Models\PaymentProof::first();
+        $this->post("/api/v1/orders/{$data['order']['number']}/payment-proof", ['token' => $data['order_token'], 'proof' => UploadedFile::fake()->image('p.jpg')], ['Accept' => 'application/json'])->assertCreated();
+        $proof = PaymentProof::first();
 
         $this->getJson("/api/v1/admin/payment-proofs/{$proof->id}")->assertStatus(401);
         $this->actingAsUser($this->customer())->getJson("/api/v1/admin/payment-proofs/{$proof->id}")->assertStatus(403);
@@ -200,7 +210,7 @@ class PaymentTest extends TestCase
     public function test_proof_upload_rejects_non_image_non_pdf(): void
     {
         [, $data] = $this->transferOrder();
-        $bad = \Illuminate\Http\UploadedFile::fake()->createWithContent('evil.php', '<?php echo 1;');
+        $bad = UploadedFile::fake()->createWithContent('evil.php', '<?php echo 1;');
         $this->post("/api/v1/orders/{$data['order']['number']}/payment-proof", ['token' => $data['order_token'], 'proof' => $bad], ['Accept' => 'application/json'])->assertStatus(422);
     }
 
@@ -209,7 +219,7 @@ class PaymentTest extends TestCase
         $admin = $this->staff(['payments.manage_bank_accounts']);
         $this->actingAsUser($admin)->postJson('/api/v1/admin/bank-accounts', ['bank_name' => 'GTBank', 'account_name' => 'My Shop', 'account_number' => '0987654321', 'currency' => 'ngn'])->assertCreated();
         $this->assertDatabaseMissing('bank_accounts', ['account_number' => '0987654321']);   // stored encrypted
-        $this->assertSame('0987654321', \App\Models\BankAccount::where('bank_name', 'GTBank')->first()->account_number);
+        $this->assertSame('0987654321', BankAccount::where('bank_name', 'GTBank')->first()->account_number);
         $this->postJson('/api/v1/admin/bank-accounts', ['bank_name' => 'X', 'account_name' => 'Y', 'account_number' => '12; DROP TABLE', 'currency' => 'NGN'])->assertStatus(422);
     }
 

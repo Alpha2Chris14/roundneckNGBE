@@ -2,15 +2,20 @@
 
 namespace Tests\Feature;
 
+use App\Mail\TemplatedMail;
 use App\Models\Conversation;
+use App\Models\Order;
 use App\Models\Post;
+use App\Models\Review;
+use App\Services\Catalog\InventoryService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Mail;
 use Tests\Concerns\BuildsShop;
 use Tests\TestCase;
 
 class SupportContentTest extends TestCase
 {
-    use RefreshDatabase, BuildsShop;
+    use BuildsShop, RefreshDatabase;
 
     protected function setUp(): void
     {
@@ -29,6 +34,9 @@ class SupportContentTest extends TestCase
         $this->postJson("/api/v1/admin/support/conversations/$id/reply", ['message' => 'Internal: check DHL', 'internal' => true])->assertCreated();
         $this->postJson("/api/v1/admin/support/conversations/$id/reply", ['message' => 'It ships today!'])->assertCreated();
         $this->assertNotNull(Conversation::find($id)->first_response_at);
+        $staffThread = $this->getJson("/api/v1/admin/support/conversations/$id")->assertOk();
+        $this->assertArrayNotHasKey('token', $staffThread->json('data'));
+        $staffThread->assertJsonCount(3, 'data.messages');
 
         $this->app['auth']->forgetGuards();
         $msgs = collect($this->getJson("/api/v1/support/conversations/$token")->assertOk()->json('data.messages'))->pluck('body')->all();
@@ -103,14 +111,14 @@ class SupportContentTest extends TestCase
 
         $token = $this->guestCart($v);
         $this->checkout($token)->assertCreated();
-        \App\Models\Order::query()->update(['user_id' => $buyer->id, 'payment_status' => 'paid', 'status' => 'delivered']);
+        Order::query()->update(['user_id' => $buyer->id, 'payment_status' => 'paid', 'status' => 'delivered']);
         $this->postJson("/api/v1/products/$slug/reviews", ['rating' => 4, 'title' => 'Good', 'body' => 'Nice'])->assertCreated();
         $this->postJson("/api/v1/products/$slug/reviews", ['rating' => 4])->assertStatus(422);   // one review per product
 
         $this->app['auth']->forgetGuards();
         $this->getJson("/api/v1/products/$slug/reviews")->assertJsonCount(0, 'data');   // pending: not public
         $mod = $this->staff(['reviews.moderate'], 'mod@example.com');
-        $rid = \App\Models\Review::first()->id;
+        $rid = Review::first()->id;
         $this->actingAsUser($mod)->postJson("/api/v1/admin/reviews/$rid/moderate", ['status' => 'approved'])->assertOk();
         $this->app['auth']->forgetGuards();
         $res = $this->getJson("/api/v1/products/$slug/reviews")->assertJsonCount(1, 'data');
@@ -119,13 +127,13 @@ class SupportContentTest extends TestCase
 
     public function test_notification_templates_are_customisable_and_sent(): void
     {
-        \Illuminate\Support\Facades\Mail::fake();
+        Mail::fake();
         $this->bankAccount();
         $admin = $this->staff(['notifications.templates']);
         $this->actingAsUser($admin)->putJson('/api/v1/admin/notification-templates/order.placed', ['subject' => 'Thanks {{name}}! #{{order_number}}', 'body' => 'We got it: {{total}}'])->assertOk();
         $this->app['auth']->forgetGuards();
         $this->checkout($this->guestCart($this->product()))->assertCreated();
-        \Illuminate\Support\Facades\Mail::assertQueued(\App\Mail\TemplatedMail::class, fn ($m) => str_starts_with($m->mailSubject, 'Thanks Jane! #SO-') && $m->hasTo('buyer@example.com'));
+        Mail::assertQueued(TemplatedMail::class, fn ($m) => str_starts_with($m->mailSubject, 'Thanks Jane! #SO-') && $m->hasTo('buyer@example.com'));
     }
 
     public function test_staff_get_in_app_alerts_for_new_orders_and_transfers(): void
@@ -146,7 +154,7 @@ class SupportContentTest extends TestCase
     {
         $alerts = $this->staff(['inventory.view']);
         $v = $this->product(['low_stock_threshold' => 3], 5);
-        $inv = app(\App\Services\Catalog\InventoryService::class);
+        $inv = app(InventoryService::class);
         $inv->reserve($v, 3);
         $inv->commit($v->fresh('product'), 3, 1);   // 2 left <= 3
         $this->assertSame(1, $alerts->unreadNotifications()->where('data->kind', 'stock.low')->count());

@@ -2,16 +2,19 @@
 
 namespace Tests\Feature;
 
-use App\Models\InventoryLevel;
+use App\Models\Order;
+use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\ProductVariant;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Tests\Concerns\BuildsShop;
 use Tests\TestCase;
 
 class CatalogTest extends TestCase
 {
-    use RefreshDatabase, BuildsShop;
+    use BuildsShop, RefreshDatabase;
 
     protected function setUp(): void
     {
@@ -82,7 +85,7 @@ class CatalogTest extends TestCase
         $this->actingAsUser($owner);
         $id = $this->postJson('/api/v1/admin/products', $this->payload())->json('data.id');
         $variant = ProductVariant::where('sku', 'T-S-R')->first();
-        \App\Models\OrderItem::create(['order_id' => $this->fakeOrder()->id, 'product_variant_id' => $variant->id, 'product_id' => $id, 'name' => 'Tee', 'sku' => 'T-S-R', 'unit_price' => 1, 'quantity' => 1, 'total' => 1]);
+        OrderItem::create(['order_id' => $this->fakeOrder()->id, 'product_variant_id' => $variant->id, 'product_id' => $id, 'name' => 'Tee', 'sku' => 'T-S-R', 'unit_price' => 1, 'quantity' => 1, 'total' => 1]);
 
         $update = $this->payload();
         $update['variants'] = array_slice($update['variants'], 1);   // drop T-S-R
@@ -96,7 +99,7 @@ class CatalogTest extends TestCase
         $this->actingAsUser($this->owner());
         $id = $this->postJson('/api/v1/admin/products', $this->payload())->json('data.id');
         $variant = ProductVariant::where('sku', 'T-S-R')->first();
-        \App\Models\OrderItem::create(['order_id' => $this->fakeOrder()->id, 'product_variant_id' => $variant->id, 'product_id' => $id, 'name' => 'Tee', 'sku' => 'T-S-R', 'unit_price' => 1, 'quantity' => 1, 'total' => 1]);
+        OrderItem::create(['order_id' => $this->fakeOrder()->id, 'product_variant_id' => $variant->id, 'product_id' => $id, 'name' => 'Tee', 'sku' => 'T-S-R', 'unit_price' => 1, 'quantity' => 1, 'total' => 1]);
 
         $changed = ['options' => [['name' => 'Size', 'values' => ['S']]], 'variants' => [['sku' => 'T-S-R', 'option_values' => ['Size' => 'S']]]];
         $this->putJson("/api/v1/admin/products/$id", $changed)->assertStatus(409)->assertJsonPath('code', 'confirm_required');
@@ -158,18 +161,49 @@ class CatalogTest extends TestCase
 
     public function test_image_upload_rejects_svg_and_non_images(): void
     {
-        \Illuminate\Support\Facades\Storage::fake('public');
+        Storage::fake('public');
         $this->actingAsUser($this->owner());
         $id = $this->postJson('/api/v1/admin/products', $this->payload())->json('data.id');
-        $svg = \Illuminate\Http\UploadedFile::fake()->createWithContent('x.svg', '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+        $svg = UploadedFile::fake()->createWithContent('x.svg', '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
         $this->post("/api/v1/admin/products/$id/images", ['images' => [$svg]], ['Accept' => 'application/json'])->assertStatus(422);
-        $ok = \Illuminate\Http\UploadedFile::fake()->image('a.jpg', 100, 100);
+        $ok = UploadedFile::fake()->image('a.jpg', 100, 100);
         $this->post("/api/v1/admin/products/$id/images", ['images' => [$ok]], ['Accept' => 'application/json'])->assertCreated();
     }
 
-    private function fakeOrder(): \App\Models\Order
+    public function test_product_images_accept_secure_urls_and_reject_non_https_urls(): void
     {
-        return \App\Models\Order::create(['number' => 'SO-'.uniqid(), 'public_token' => bin2hex(random_bytes(16)), 'email' => 'x@example.com', 'status' => 'pending', 'currency' => 'NGN',
+        $this->actingAsUser($this->owner());
+        $id = $this->postJson('/api/v1/admin/products', $this->payload())->json('data.id');
+        $imageUrl = 'https://cdn.example.com/products/tee.webp';
+
+        $this->postJson("/api/v1/admin/products/$id/images", ['image_urls' => [$imageUrl]])
+            ->assertCreated()
+            ->assertJsonPath('data.0.url', $imageUrl);
+        $this->assertDatabaseHas('product_images', ['product_id' => $id, 'path' => $imageUrl, 'url' => $imageUrl]);
+
+        $this->postJson("/api/v1/admin/products/$id/images", ['image_urls' => ['http://cdn.example.com/unsafe.jpg']])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('image_urls.0');
+    }
+
+    public function test_product_image_upload_requires_an_image_and_limits_mixed_images_to_ten(): void
+    {
+        Storage::fake('public');
+        $this->actingAsUser($this->owner());
+        $id = $this->postJson('/api/v1/admin/products', $this->payload())->json('data.id');
+
+        $this->postJson("/api/v1/admin/products/$id/images", [])->assertStatus(422);
+        $files = array_fill(0, 10, UploadedFile::fake()->image('photo.jpg'));
+        $this->postJson("/api/v1/admin/products/$id/images", [
+            'images' => $files,
+            'image_urls' => ['https://cdn.example.com/extra.jpg'],
+        ])->assertStatus(422);
+        $this->assertDatabaseCount('product_images', 0);
+    }
+
+    private function fakeOrder(): Order
+    {
+        return Order::create(['number' => 'SO-'.uniqid(), 'public_token' => bin2hex(random_bytes(16)), 'email' => 'x@example.com', 'status' => 'pending', 'currency' => 'NGN',
             'subtotal' => 1, 'total' => 1, 'shipping_address' => ['country' => 'NG'], 'placed_at' => now()]);
     }
 }
