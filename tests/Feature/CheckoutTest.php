@@ -5,13 +5,17 @@ namespace Tests\Feature;
 use App\Models\Discount;
 use App\Models\InventoryLevel;
 use App\Models\Order;
+use App\Models\PaymentMethod;
+use App\Services\Orders\OrderService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Tests\Concerns\BuildsShop;
 use Tests\TestCase;
 
 class CheckoutTest extends TestCase
 {
-    use RefreshDatabase, BuildsShop;
+    use BuildsShop, RefreshDatabase;
 
     protected function setUp(): void
     {
@@ -36,6 +40,17 @@ class CheckoutTest extends TestCase
         $level = InventoryLevel::where('product_variant_id', $v->id)->first();
         $this->assertSame(10, $level->on_hand);
         $this->assertSame(2, $level->reserved);   // reserved, not yet sold
+    }
+
+    public function test_checkout_preserves_coordinates_selected_from_the_map(): void
+    {
+        $token = $this->guestCart($this->product());
+        $address = $this->address() + ['latitude' => 6.4541, 'longitude' => 3.3947];
+
+        $response = $this->checkout($token, 'bank_transfer', ['shipping_address' => $address])->assertCreated();
+
+        $response->assertJsonPath('data.order.shipping_address.latitude', 6.4541)
+            ->assertJsonPath('data.order.shipping_address.longitude', 3.3947);
     }
 
     public function test_client_cannot_tamper_with_prices(): void
@@ -85,7 +100,7 @@ class CheckoutTest extends TestCase
 
     public function test_inactive_payment_method_cannot_be_used(): void
     {
-        \App\Models\PaymentMethod::where('code', 'bank_transfer')->update(['is_active' => false]);
+        PaymentMethod::where('code', 'bank_transfer')->update(['is_active' => false]);
         $token = $this->guestCart($this->product());
         $this->checkout($token)->assertStatus(422)->assertJsonPath('code', 'payment_method_unavailable');
     }
@@ -145,10 +160,10 @@ class CheckoutTest extends TestCase
 
     public function test_orders_with_uploaded_proof_are_not_auto_cancelled(): void
     {
-        \Illuminate\Support\Facades\Storage::fake('local');
+        Storage::fake('local');
         $v = $this->product([], 5);
         $data = $this->checkout($this->guestCart($v))->assertCreated()->json('data');
-        $this->post("/api/v1/orders/{$data['order']['number']}/payment-proof", ['token' => $data['order_token'], 'proof' => \Illuminate\Http\UploadedFile::fake()->image('p.jpg')], ['Accept' => 'application/json'])->assertCreated();
+        $this->post("/api/v1/orders/{$data['order']['number']}/payment-proof", ['token' => $data['order_token'], 'proof' => UploadedFile::fake()->image('p.jpg')], ['Accept' => 'application/json'])->assertCreated();
         Order::query()->update(['reserved_until' => now()->subMinute()]);
         $this->artisan('shop:expire-orders')->assertSuccessful();
         $this->assertSame('pending', Order::first()->status);
@@ -168,7 +183,7 @@ class CheckoutTest extends TestCase
         $this->withHeaders(['X-Cart-Token' => $token2])->postJson('/api/v1/cart/coupon', ['code' => 'SAVE10'])->assertStatus(422);
 
         $order = Order::where('number', $number)->first();
-        app(\App\Services\Orders\OrderService::class)->cancel($order, 'test');
+        app(OrderService::class)->cancel($order, 'test');
         $this->assertSame(0, Discount::first()->fresh()->used_count);
     }
 

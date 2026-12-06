@@ -12,11 +12,14 @@ class AddressController extends Controller
     private function rules(bool $partial = false): array
     {
         $r = $partial ? 'sometimes' : 'required';
+
         return [
             'label' => ['nullable', 'string', 'max:40'], 'first_name' => [$r, 'string', 'max:80'], 'last_name' => [$r, 'string', 'max:80'],
             'phone' => ['nullable', 'string', 'max:32'], 'line1' => [$r, 'string', 'max:190'], 'line2' => ['nullable', 'string', 'max:190'],
             'city' => [$r, 'string', 'max:100'], 'region' => ['nullable', 'string', 'max:100'], 'postal_code' => ['nullable', 'string', 'max:20'],
             'country' => [$r, 'string', 'size:2'], 'is_default_shipping' => ['sometimes', 'boolean'], 'is_default_billing' => ['sometimes', 'boolean'],
+            'latitude' => ['nullable', 'numeric', 'between:-90,90', 'required_with:longitude'],
+            'longitude' => ['nullable', 'numeric', 'between:-180,180', 'required_with:latitude'],
         ];
     }
 
@@ -31,6 +34,7 @@ class AddressController extends Controller
         $d['country'] = strtoupper($d['country']);
         $a = $request->user()->addresses()->create($d);
         $this->normaliseDefaults($request, $a);
+
         return response()->json(['data' => $a->fresh()], 201);
     }
 
@@ -43,6 +47,7 @@ class AddressController extends Controller
         }
         $address->update($d);
         $this->normaliseDefaults($request, $address);
+
         return response()->json(['data' => $address->fresh()]);
     }
 
@@ -50,6 +55,7 @@ class AddressController extends Controller
     {
         abort_unless($address->user_id === $request->user()->id, 404);
         $address->delete();
+
         return response()->json(['message' => 'Address deleted.']);
     }
 

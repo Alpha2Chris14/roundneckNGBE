@@ -16,8 +16,10 @@ class ProductPresenter
     public function card(Product $p, string $currency): array
     {
         $variants = $p->variants->where('is_active', true);
+        $hoverImage = $p->images->skip(1)->first();
         $prices = $variants->map(function (ProductVariant $v) use ($p, $currency) {
             $v->setRelation('product', $p);
+
             return $this->pricing->unitPrice($v, $currency);
         });
         $min = $prices->sortBy('price')->first();
@@ -25,11 +27,13 @@ class ProductPresenter
         return [
             'id' => $p->id, 'name' => $p->name, 'slug' => $p->slug, 'short_description' => $p->short_description,
             'image' => $p->images->first()?->url, 'image_alt' => $p->images->first()?->alt,
+            'hover_image' => $hoverImage?->url, 'hover_image_alt' => $hoverImage?->alt,
             'currency' => $currency,
             'price_from' => $min['price'] ?? null,
             'original_price_from' => $min['original'] ?? null,
             'on_sale' => (bool) ($min['on_sale'] ?? false),
             'has_variants' => $variants->count() > 1,
+            'default_variant_id' => $variants->count() === 1 ? $variants->first()->id : null,
             'in_stock' => $this->inStock($p, $variants),
             'is_featured' => $p->is_featured,
             'rating' => ['avg' => (float) $p->rating_avg, 'count' => $p->rating_count],
@@ -41,6 +45,7 @@ class ProductPresenter
         if (! $p->track_stock || $p->allow_backorder) {
             return true;
         }
+
         return $variants->contains(fn ($v) => $v->levels->sum(fn ($l) => $l->on_hand - $l->reserved) > 0);
     }
 
@@ -52,6 +57,7 @@ class ProductPresenter
             $price = $this->pricing->unitPrice($v, $currency);
             $available = $v->levels->sum(fn ($l) => $l->on_hand - $l->reserved);
             $images = $v->images->isNotEmpty() ? $v->images : $p->images->whereNull('product_variant_id');
+
             return [
                 'id' => $v->id, 'sku' => $v->sku, 'title' => $v->title,
                 'option_values' => $v->optionValues->mapWithKeys(fn ($ov) => [$ov->option->name => $ov->value])->all(),

@@ -10,8 +10,9 @@ use App\Models\Role;
 use App\Models\ShippingZone;
 use App\Models\User;
 use App\Services\Access\PermissionService;
+use App\Services\Catalog\PricingService;
 use Illuminate\Database\Seeder;
-use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 
 class DatabaseSeeder extends Seeder
 {
@@ -30,7 +31,7 @@ class DatabaseSeeder extends Seeder
             'Accountant' => ['orders.view', 'payments.view', 'payments.verify_transfer', 'analytics.view', 'analytics.view_profit', 'analytics.export', 'customers.view'],
         ];
         foreach ($starter as $name => $permNames) {
-            $role = Role::firstOrCreate(['slug' => \Illuminate\Support\Str::slug($name)], ['name' => $name, 'description' => "Starter role: $name"]);
+            $role = Role::firstOrCreate(['slug' => Str::slug($name)], ['name' => $name, 'description' => "Starter role: $name"]);
             if ($role->wasRecentlyCreated) {
                 $role->permissions()->sync(Permission::whereIn('name', $permNames)->pluck('id'));
             }
@@ -59,7 +60,7 @@ class DatabaseSeeder extends Seeder
             Currency::firstOrCreate(['code' => $code], ['name' => $name, 'symbol' => $symbol, 'decimals' => $dec, 'rate' => 1, 'is_enabled' => $code === $base]);
         }
         Currency::where('code', $base)->update(['rate' => 1, 'is_enabled' => true]);
-        app(\App\Services\Catalog\PricingService::class)->flush();
+        app(PricingService::class)->flush();
 
         // 5) default location, payment methods, shipping zones
         Location::default();
@@ -76,5 +77,7 @@ class DatabaseSeeder extends Seeder
             $world = ShippingZone::create(['name' => 'Rest of world', 'countries' => ['*'], 'priority' => 0]);
             $world->methods()->create(['name' => 'International standard', 'type' => 'weight', 'config' => ['brackets' => [['up_to_grams' => 1000, 'amount' => 1500000], ['up_to_grams' => 5000, 'amount' => 3500000]]], 'currency' => $base, 'eta_min_days' => 7, 'eta_max_days' => 14]);
         }
+
+        $this->call(RunwayLookSeeder::class);
     }
 }

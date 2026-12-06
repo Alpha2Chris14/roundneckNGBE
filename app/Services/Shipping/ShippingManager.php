@@ -20,7 +20,7 @@ class ShippingManager
     /** @return ShippingRate[] */
     public function rates(ShipmentRequest $request): array
     {
-        return Cache::remember($request->cacheKey(), (int) config('shop.shipping.cache_seconds'), function () use ($request) {
+        $rates = Cache::remember($request->cacheKey(), (int) config('shop.shipping.cache_seconds'), function () use ($request): array {
             $live = [];
             if (config('shop.shipping.live_enabled')) {
                 foreach ($this->providers() as $provider) {
@@ -43,8 +43,14 @@ class ShippingManager
                 $all = $zone;
             }
             usort($all, fn ($a, $b) => $a->price <=> $b->price);
-            return array_values($all);
+
+            return array_map(
+                fn (ShippingRate $rate): array => $rate->toCacheArray(),
+                array_values($all),
+            );
         });
+
+        return array_map(fn (array $rate): ShippingRate => ShippingRate::fromCacheArray($rate), $rates);
     }
 
     /** Re-resolve rates server-side and return the one the customer picked (never trust a client price). */
@@ -55,6 +61,7 @@ class ShippingManager
                 return $rate;
             }
         }
+
         return null;
     }
 
@@ -65,6 +72,7 @@ class ShippingManager
                 return $p;
             }
         }
+
         return null;
     }
 

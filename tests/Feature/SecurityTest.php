@@ -3,14 +3,16 @@
 namespace Tests\Feature;
 
 use App\Models\AuditLog;
+use App\Models\Product;
 use App\Models\Setting;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Password;
 use Tests\Concerns\BuildsShop;
 use Tests\TestCase;
 
 class SecurityTest extends TestCase
 {
-    use RefreshDatabase, BuildsShop;
+    use BuildsShop, RefreshDatabase;
 
     protected function setUp(): void
     {
@@ -49,7 +51,7 @@ class SecurityTest extends TestCase
         $this->actingAsUser($this->owner());
         $evil = '<p onclick="steal()">Hello</p><script>alert(1)</script><img src=x onerror=alert(2)><a href="javascript:alert(3)">x</a><iframe src="https://evil.test"></iframe>';
         $id = $this->postJson('/api/v1/admin/products', ['name' => 'Xss', 'currency' => 'NGN', 'base_price' => 100, 'status' => 'active', 'description' => $evil, 'variants' => [['sku' => 'XSS-1']]])->assertCreated()->json('data.id');
-        $stored = \App\Models\Product::find($id)->description;
+        $stored = Product::find($id)->description;
         foreach (['<script', 'onclick', 'onerror', 'javascript:', '<iframe'] as $bad) {
             $this->assertStringNotContainsString($bad, $stored);
         }
@@ -101,12 +103,32 @@ class SecurityTest extends TestCase
     public function test_settings_only_accept_whitelisted_keys(): void
     {
         $admin = $this->staff(['settings.manage', 'settings.view']);
-        $this->actingAsUser($admin)->putJson('/api/v1/admin/settings', ['settings' => ['support_email' => 'help@shop.test']])->assertOk();
+        $this->actingAsUser($admin)->putJson('/api/v1/admin/settings', ['settings' => [
+            'support_email' => 'help@shop.test',
+            'ceo_name' => 'Roundneckng CEO',
+            'ceo_bio' => 'Everyday essentials, made for everybody.',
+            'homepage_videos' => ['https://www.instagram.com/reel/C0ffee_12/'],
+        ]])->assertOk();
         $this->assertSame('help@shop.test', Setting::get('support_email'));
+        $this->assertSame(['https://www.instagram.com/reel/C0ffee_12/'], Setting::get('homepage_videos'));
         $this->putJson('/api/v1/admin/settings', ['settings' => ['app_key' => 'x']])->assertStatus(422);
         $this->putJson('/api/v1/admin/settings', ['settings' => ['paystack_secret' => 'x']])->assertStatus(422);
         $this->app['auth']->forgetGuards();
-        $this->getJson('/api/v1/store')->assertOk()->assertJsonPath('data.settings.support_email', 'help@shop.test');
+        $this->getJson('/api/v1/store')->assertOk()
+            ->assertJsonPath('data.settings.support_email', 'help@shop.test')
+            ->assertJsonPath('data.settings.ceo_name', 'Roundneckng CEO')
+            ->assertJsonPath('data.settings.homepage_videos.0', 'https://www.instagram.com/reel/C0ffee_12/');
+    }
+
+    public function test_homepage_video_settings_require_secure_urls(): void
+    {
+        $admin = $this->staff(['settings.manage']);
+
+        $this->actingAsUser($admin)->putJson('/api/v1/admin/settings', [
+            'settings' => ['homepage_videos' => ['http://www.youtube.com/watch?v=abc123']],
+        ])->assertStatus(422);
+
+        $this->assertNull(Setting::get('homepage_videos'));
     }
 
     public function test_audit_log_is_append_only(): void
@@ -149,7 +171,7 @@ class SecurityTest extends TestCase
     {
         $u = $this->customer('reset@example.com');
         $token = $u->createToken('phone')->plainTextToken;
-        $broker = \Illuminate\Support\Facades\Password::broker();
+        $broker = Password::broker();
         $reset = $broker->createToken($u);
         $this->postJson('/api/v1/auth/reset-password', ['token' => $reset, 'email' => 'reset@example.com', 'password' => 'Brand-new-pass-9', 'password_confirmation' => 'Brand-new-pass-9'])->assertOk();
         $this->assertSame(0, $u->tokens()->count());

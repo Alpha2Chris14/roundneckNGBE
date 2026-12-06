@@ -15,7 +15,8 @@ use Illuminate\Http\Request;
 class SettingsController extends Controller
 {
     /** Keys the dashboard may edit. Anything else is rejected, so settings cannot be abused as a free-form store. */
-    public const PUBLIC_KEYS = ['store_name', 'store_description', 'support_email', 'support_phone', 'logo_url', 'announcement', 'navigation', 'banners', 'social_links', 'return_policy', 'default_country'];
+    public const PUBLIC_KEYS = ['store_name', 'store_description', 'support_email', 'support_phone', 'logo_url', 'announcement', 'navigation', 'banners', 'social_links', 'return_policy', 'default_country', 'ceo_name', 'ceo_bio', 'ceo_image_url', 'homepage_videos', 'runway'];
+
     public const PRIVATE_KEYS = ['canned_replies', 'weekly_report_enabled', 'low_stock_digest'];
 
     public function __construct(private PricingService $pricing) {}
@@ -23,22 +24,42 @@ class SettingsController extends Controller
     public function index(): JsonResponse
     {
         $out = [];
+        $defaults = [
+            'store_name' => config('shop.name'),
+            'default_country' => config('shop.shipping.origin.country', 'NG'),
+        ];
         foreach (array_merge(self::PUBLIC_KEYS, self::PRIVATE_KEYS) as $k) {
-            $out[$k] = Setting::get($k);
+            $out[$k] = Setting::get($k, $defaults[$k] ?? null);
         }
+
         return response()->json(['data' => $out]);
     }
 
     public function update(Request $request): JsonResponse
     {
         $allowed = array_merge(self::PUBLIC_KEYS, self::PRIVATE_KEYS);
-        $d = $request->validate(['settings' => ['required', 'array'], 'settings.*' => ['nullable']]);
+        $d = $request->validate([
+            'settings' => ['required', 'array'],
+            'settings.*' => ['nullable'],
+            'settings.ceo_name' => ['nullable', 'string', 'max:120'],
+            'settings.ceo_bio' => ['nullable', 'string', 'max:2000'],
+            'settings.ceo_image_url' => ['nullable', 'url:https', 'max:2048'],
+            'settings.homepage_videos' => ['nullable', 'array', 'max:6'],
+            'settings.homepage_videos.*' => ['required', 'url:https', 'max:2048'],
+            'settings.runway' => ['nullable', 'array'],
+            'settings.runway.title' => ['required_with:settings.runway', 'string', 'max:120'],
+            'settings.runway.subtitle' => ['nullable', 'string', 'max:255'],
+            'settings.runway.desktop_style' => ['required_with:settings.runway', 'in:cinema,queue'],
+            'settings.runway.mobile_style' => ['required_with:settings.runway', 'in:morph,ring,queue'],
+            'settings.runway.panel_radius' => ['required_with:settings.runway', 'integer', 'between:0,40'],
+        ]);
         foreach ($d['settings'] as $key => $value) {
             abort_unless(in_array($key, $allowed, true), 422, "Unknown setting '$key'.");
             abort_if(is_string($value) && strlen($value) > 20000, 422, "Setting '$key' is too large.");
             Setting::put($key, $value);
         }
         AuditLog::record('settings.updated', null, ['keys' => array_keys($d['settings'])]);
+
         return $this->index();
     }
 
@@ -58,6 +79,7 @@ class SettingsController extends Controller
         $c = Currency::updateOrCreate(['code' => $d['code']], $d + ['rate_updated_at' => now()]);
         $this->pricing->flush();
         AuditLog::record('currency.saved', $c, ['rate' => $d['rate']]);
+
         return response()->json(['data' => $c]);
     }
 
@@ -79,12 +101,14 @@ class SettingsController extends Controller
         }
         $rate = $rate?->exists ? tap($rate)->update($d) : TaxRate::create($d);
         AuditLog::record('tax_rate.saved', $rate);
+
         return response()->json(['data' => $rate], 201);
     }
 
     public function destroyTaxRate(TaxRate $rate): JsonResponse
     {
         $rate->delete();
+
         return response()->json(['message' => 'Tax rate deleted.']);
     }
 
@@ -96,8 +120,16 @@ class SettingsController extends Controller
 
     public function saveLocation(Request $request, ?Location $location = null): JsonResponse
     {
-        $d = $request->validate(['name' => ['required', 'string', 'max:120'], 'code' => ['required', 'string', 'max:32', 'alpha_dash'], 'address' => ['nullable', 'array'], 'is_active' => ['sometimes', 'boolean']]);
+        $d = $request->validate([
+            'name' => ['required', 'string', 'max:120'],
+            'code' => ['required', 'string', 'max:32', 'alpha_dash'],
+            'address' => ['nullable', 'array'],
+            'address.latitude' => ['nullable', 'numeric', 'between:-90,90', 'required_with:address.longitude'],
+            'address.longitude' => ['nullable', 'numeric', 'between:-180,180', 'required_with:address.latitude'],
+            'is_active' => ['sometimes', 'boolean'],
+        ]);
         $location = $location?->exists ? tap($location)->update($d) : Location::create($d);
+
         return response()->json(['data' => $location], 201);
     }
 }

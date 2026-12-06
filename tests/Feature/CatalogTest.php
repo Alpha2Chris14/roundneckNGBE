@@ -147,6 +147,26 @@ class CatalogTest extends TestCase
         $this->assertNotNull($facets['price_range']['min']);
     }
 
+    public function test_storefront_product_cards_include_the_next_image_for_hover(): void
+    {
+        $this->actingAsUser($this->owner());
+        $productId = $this->postJson('/api/v1/admin/products', $this->payload())->assertCreated()->json('data.id');
+        $this->postJson("/api/v1/admin/products/$productId/images", [
+            'image_urls' => [
+                'https://cdn.example.com/tee-front.webp',
+                'https://cdn.example.com/tee-model.webp',
+            ],
+            'alt' => 'Tee image',
+        ])->assertCreated();
+        $this->app['auth']->forgetGuards();
+
+        $this->getJson('/api/v1/products')
+            ->assertOk()
+            ->assertJsonPath('data.0.image', 'https://cdn.example.com/tee-front.webp')
+            ->assertJsonPath('data.0.hover_image', 'https://cdn.example.com/tee-model.webp')
+            ->assertJsonPath('data.0.hover_image_alt', 'Tee image');
+    }
+
     public function test_cost_price_is_hidden_from_staff_without_profit_permission(): void
     {
         $owner = $this->owner();

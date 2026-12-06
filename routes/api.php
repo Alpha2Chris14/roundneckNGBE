@@ -55,6 +55,7 @@ Route::middleware('throttle:api')->group(function () {
     Route::get('products/{slug}/related', [Store\CatalogController::class, 'related']);
     Route::get('products/{slug}/reviews', [Store\CatalogController::class, 'reviews']);
     Route::post('products/{slug}/reviews', [Store\CatalogController::class, 'storeReview'])->middleware('auth:sanctum');
+    Route::get('looks', [Store\LookController::class, 'index']);
 
     Route::get('blog', [Store\ContentController::class, 'posts']);
     Route::get('blog/{slug}', [Store\ContentController::class, 'post']);
@@ -68,6 +69,7 @@ Route::middleware('throttle:api')->group(function () {
     Route::prefix('cart')->group(function () {
         Route::get('/', [Store\CartController::class, 'show']);
         Route::put('/', [Store\CartController::class, 'updateCart']);
+        Route::post('items/bulk', [Store\CartController::class, 'addMany']);
         Route::post('items', [Store\CartController::class, 'add']);
         Route::patch('items/{variantId}', [Store\CartController::class, 'update']);
         Route::delete('items/{variantId}', [Store\CartController::class, 'remove']);
@@ -127,6 +129,14 @@ Route::middleware('throttle:api')->group(function () {
         Route::put('products/{product}/images/reorder', [Admin\ProductImageController::class, 'reorder'])->middleware($perm('products.update'));
         Route::patch('products/{product}/images/{image}', [Admin\ProductImageController::class, 'update'])->middleware($perm('products.update'));
         Route::delete('products/{product}/images/{image}', [Admin\ProductImageController::class, 'destroy'])->middleware($perm('products.update'));
+
+        Route::get('looks', [Admin\LookController::class, 'index'])->middleware($perm('settings.view'));
+        Route::put('looks-reorder', [Admin\LookController::class, 'reorder'])->middleware($perm('settings.manage'));
+        Route::post('looks', [Admin\LookController::class, 'store'])->middleware($perm('settings.manage'));
+        Route::get('looks/{look}', [Admin\LookController::class, 'show'])->middleware($perm('settings.view'));
+        Route::put('looks/{look}', [Admin\LookController::class, 'update'])->middleware($perm('settings.manage'));
+        Route::delete('looks/{look}', [Admin\LookController::class, 'destroy'])->middleware($perm('settings.manage'));
+        Route::post('looks/{look}/image', [Admin\LookController::class, 'image'])->middleware($perm('settings.manage'));
 
         Route::get('categories', [Admin\CategoryController::class, 'index'])->middleware($perm('categories.view'));
         Route::post('categories', [Admin\CategoryController::class, 'store'])->middleware($perm('categories.manage'));

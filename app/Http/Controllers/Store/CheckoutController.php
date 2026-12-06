@@ -23,6 +23,8 @@ class CheckoutController extends Controller
             "$prefix.line2" => ['nullable', 'string', 'max:190'], "$prefix.city" => ['required', 'string', 'max:100'],
             "$prefix.region" => ['nullable', 'string', 'max:100'], "$prefix.postal_code" => ['nullable', 'string', 'max:20'],
             "$prefix.country" => ['required', 'string', 'size:2'],
+            "$prefix.latitude" => ['nullable', 'numeric', 'between:-90,90', "required_with:$prefix.longitude"],
+            "$prefix.longitude" => ['nullable', 'numeric', 'between:-180,180', "required_with:$prefix.latitude"],
         ];
     }
 
@@ -32,6 +34,7 @@ class CheckoutController extends Controller
         $cart = $this->carts->current($request);
         $address = $request->input('shipping_address');
         $address['country'] = strtoupper($address['country']);
+
         return response()->json(['data' => $this->checkout->quoteShipping($cart, $address, $request->user('sanctum'))]);
     }
 
@@ -41,6 +44,7 @@ class CheckoutController extends Controller
         $cart = $this->carts->current($request);
         $summary = $this->carts->summary($cart, ['country' => strtoupper((string) $request->query('country'))], 0, $request->user('sanctum'));
         $methods = $this->payments->availableFor($cart->currency, strtoupper((string) $request->query('country')) ?: null, $summary['totals']['total']);
+
         return response()->json(['data' => $methods->map(fn ($m) => ['code' => $m->code, 'name' => $m->display_name, 'instructions' => $m->instructions])]);
     }
 

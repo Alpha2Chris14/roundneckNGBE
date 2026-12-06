@@ -9,6 +9,7 @@ use App\Services\Cart\CartService;
 use App\Services\Catalog\PricingService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class CartController extends Controller
 {
@@ -19,6 +20,7 @@ class CartController extends Controller
         $cart->refresh();
         $address = $request->filled('country') ? ['country' => strtoupper($request->input('country')), 'region' => $request->input('region')] : null;
         $summary = $this->carts->summary($cart, $address, 0, $request->user('sanctum'));
+
         return response()->json(['data' => $this->carts->present($summary)], $status)->header('X-Cart-Token', $cart->token);
     }
 
@@ -32,6 +34,25 @@ class CartController extends Controller
         $d = $request->validate(['variant_id' => ['required', 'integer'], 'quantity' => ['required', 'integer', 'min:1', 'max:999']]);
         $cart = $this->carts->current($request);
         $this->carts->add($cart, $d['variant_id'], $d['quantity']);
+
+        return $this->respond($request, $cart, 201);
+    }
+
+    public function addMany(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'items' => ['required', 'array', 'min:1', 'max:12'],
+            'items.*.variant_id' => ['required', 'integer', 'exists:product_variants,id'],
+            'items.*.quantity' => ['required', 'integer', 'min:1', 'max:999'],
+        ]);
+        $cart = $this->carts->current($request);
+
+        DB::transaction(function () use ($cart, $data): void {
+            foreach ($data['items'] as $item) {
+                $this->carts->add($cart, $item['variant_id'], $item['quantity']);
+            }
+        });
+
         return $this->respond($request, $cart, 201);
     }
 
@@ -40,6 +61,7 @@ class CartController extends Controller
         $d = $request->validate(['quantity' => ['required', 'integer', 'min:0', 'max:999']]);
         $cart = $this->carts->current($request);
         $this->carts->setQuantity($cart, $variantId, $d['quantity']);
+
         return $this->respond($request, $cart);
     }
 
@@ -47,6 +69,7 @@ class CartController extends Controller
     {
         $cart = $this->carts->current($request);
         $this->carts->remove($cart, $variantId);
+
         return $this->respond($request, $cart);
     }
 
@@ -62,6 +85,7 @@ class CartController extends Controller
             $cart->currency = $cur;
         }
         $cart->fill(['note' => $d['note'] ?? $cart->note, 'email' => isset($d['email']) ? strtolower($d['email']) : $cart->email, 'last_activity_at' => now()])->save();
+
         return $this->respond($request, $cart);
     }
 
@@ -75,6 +99,7 @@ class CartController extends Controller
             $cart->update(['discount_code' => null]);
             throw new BusinessRuleException($summary['discount']['code_error'], 422, 'discount_invalid');
         }
+
         return $this->respond($request, $cart);
     }
 
@@ -82,6 +107,7 @@ class CartController extends Controller
     {
         $cart = $this->carts->current($request);
         $cart->update(['discount_code' => null]);
+
         return $this->respond($request, $cart);
     }
 }

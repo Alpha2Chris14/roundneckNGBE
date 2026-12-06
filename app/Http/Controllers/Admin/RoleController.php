@@ -17,12 +17,16 @@ class RoleController extends Controller
 
     public function permissions(): JsonResponse
     {
-        return response()->json(['data' => Permission::orderBy('module')->orderBy('name')->get(['id', 'name', 'module'])->groupBy('module')]);
+        $permissions = Permission::orderBy('module')->orderBy('name')->get(['name', 'module'])
+            ->groupBy('module')
+            ->map(fn ($group) => $group->pluck('name')->values());
+
+        return response()->json(['data' => $permissions]);
     }
 
     public function index(): JsonResponse
     {
-        return response()->json(['data' => Role::withCount('users')->with('permissions:id,name')->orderBy('name')->get()]);
+        return response()->json(['data' => Role::withCount(['users', 'permissions'])->with('permissions:id,name')->orderBy('name')->get()]);
     }
 
     public function show(Role $role): JsonResponse
@@ -43,6 +47,7 @@ class RoleController extends Controller
         $role->permissions()->sync(Permission::whereIn('name', $data['permissions'] ?? [])->pluck('id'));
         $this->perms->flush();
         AuditLog::record('role.created', $role, ['permissions' => $data['permissions'] ?? []]);
+
         return response()->json(['data' => $role->load('permissions:id,name')], 201);
     }
 
@@ -60,6 +65,7 @@ class RoleController extends Controller
         }
         $this->perms->flush();
         AuditLog::record('role.updated', $role, ['before' => $before, 'after' => $data['permissions'] ?? $before]);
+
         return response()->json(['data' => $role->fresh('permissions:id,name')]);
     }
 
@@ -70,6 +76,7 @@ class RoleController extends Controller
         $role->delete();
         $this->perms->flush();
         AuditLog::record('role.deleted', null, ['role' => $role->name]);
+
         return response()->json(['message' => 'Role deleted.']);
     }
 }
