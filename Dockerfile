@@ -1,6 +1,6 @@
 FROM dunglas/frankenphp:1-php8.3
 
-RUN install-php-extensions pdo_mysql bcmath intl gd zip opcache pcntl redis
+RUN install-php-extensions pdo_mysql bcmath intl gd zip opcache pcntl redis exif
 
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 WORKDIR /app
