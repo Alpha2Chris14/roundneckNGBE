@@ -25,6 +25,10 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        if (app()->environment('production')) {
+            URL::forceScheme('https');
+        }
+
         RateLimiter::for('api', fn (Request $request) => Limit::perMinute(120)->by($this->rateLimitKey($request)));
         RateLimiter::for('auth', fn (Request $request) => Limit::perMinute(5)->by($this->rateLimitKey($request)));
         RateLimiter::for('webhook', fn (Request $request) => Limit::perMinute(60)->by($request->ip()));
